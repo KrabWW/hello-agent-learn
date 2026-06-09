@@ -1,0 +1,4 @@
+requests
+tavily-python
+anthropic
+python-dotenv

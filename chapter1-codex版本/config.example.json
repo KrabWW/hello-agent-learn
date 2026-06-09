@@ -1,0 +1,18 @@
+{
+  "llm": {
+    "provider": "anthropic",
+    "api_key": "替换为你的 BigModel API Key",
+    "base_url": "https://open.bigmodel.cn/api/anthropic",
+    "model": "claude-sonnet-4-20250514",
+    "temperature": 0,
+    "max_tokens": 1024
+  },
+  "tools": {
+    "tavily_api_key": "替换为你的 Tavily API Key",
+    "use_tavily": true
+  },
+  "weather": {
+    "provider": "open-meteo",
+    "timeout": 6
+  }
+}

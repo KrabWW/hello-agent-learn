@@ -1,0 +1,10 @@
+.omc/
+.venv/
+.env
+**/.env
+__pycache__/
+*.pyc
+**/__pycache__/
+**/.test-tmp/
+**/.test-write.txt
+**/config.local.json
