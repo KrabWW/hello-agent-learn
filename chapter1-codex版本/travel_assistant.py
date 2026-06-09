@@ -12,6 +12,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
+from urllib.parse import urlencode
 from urllib.request import urlopen
 from typing import Any, Callable, Dict, Iterable, List, Protocol, Union
 
@@ -67,6 +68,8 @@ class ToolSettings:
 class WeatherSettings:
     provider: str = "offline"
     timeout: float = 6
+    amap_api_key: str | None = None
+    amap_adcode_path: str | None = None
 
 
 class LLM(Protocol):
@@ -213,10 +216,18 @@ def load_weather_settings(config_path: str | Path | None = None) -> WeatherSetti
         weather_config.get("provider") or os.environ.get("WEATHER_PROVIDER") or "offline"
     ).lower()
     timeout = float(weather_config.get("timeout", 6))
+    amap_api_key = (
+        weather_config.get("amap_api_key")
+        or os.environ.get("AMAP_WEATHER_API_KEY")
+        or os.environ.get("AMAP_KEY")
+    )
+    amap_adcode_path = weather_config.get("amap_adcode_path")
 
     return WeatherSettings(
         provider=provider,
         timeout=timeout,
+        amap_api_key=str(amap_api_key) if amap_api_key else None,
+        amap_adcode_path=str(amap_adcode_path) if amap_adcode_path else None,
     )
 
 
@@ -270,6 +281,13 @@ def build_weather_tool(config_path: str | Path | None = None) -> Tool:
     settings = load_weather_settings(config_path)
     if settings.provider == "open-meteo":
         return lambda city: get_weather_with_open_meteo(city, timeout=settings.timeout)
+    if settings.provider == "amap":
+        return lambda city: get_weather_with_amap(
+            city,
+            api_key=settings.amap_api_key,
+            timeout=settings.timeout,
+            adcode_path=settings.amap_adcode_path,
+        )
     if settings.provider == "offline":
         return get_weather
 
@@ -294,38 +312,90 @@ def get_weather_with_open_meteo(city: str, timeout: float = 6) -> str:
 
     try:
         geocode = _http_get_json(
-            "https://geocoding-api.open-meteo.com/v1/search?"
+            "http://geocoding-api.open-meteo.com/v1/search?"
             f"name={quote(city)}&count=1&language=zh&format=json",
             timeout=timeout,
         )
         results = geocode.get("results") if isinstance(geocode, dict) else []
         if not results:
-            return get_weather(city)
+            return f"{city}城市查询成功但未能匹配到坐标，当前未能获取具体天气。"
 
         result = results[0]
         latitude = result.get("latitude")
         longitude = result.get("longitude")
         if not isinstance(latitude, (int, float)) or not isinstance(longitude, (int, float)):
-            return get_weather(city)
+            return f"{city}坐标信息异常，当前未能获取具体天气。"
 
         forecast = _http_get_json(
-            "https://api.open-meteo.com/v1/forecast?"
+            "http://api.open-meteo.com/v1/forecast?"
             f"latitude={latitude}&longitude={longitude}&current_weather=true&temperature_unit=celsius&timezone=auto",
             timeout=timeout,
         )
         current_weather = forecast.get("current_weather", {}) if isinstance(forecast, dict) else {}
         if not current_weather:
-            return get_weather(city)
+            return f"{city}实时天气返回异常，当前未能获取具体温度。"
 
         weather_code = current_weather.get("weathercode", 0)
         temperature = current_weather.get("temperature")
         if temperature is None:
-            return get_weather(city)
+            return f"实时天气服务返回异常，当前未能获取具体天气。"
 
         description = _describe_weather_code(int(weather_code))
-        return f"{city}当前天气:{description}，气温{float(temperature):.0f}摄氏度"
+        return f"{city}当前天气:{description}，气温{float(temperature):.0f}摄氏度（实时）"
     except Exception:
-        return f"实时天气服务不可用，改用本地天气预估。{get_weather(city)}"
+        return f"实时天气服务不可用，当前未能获取具体天气。"
+
+
+def get_weather_with_amap(
+    city: str,
+    api_key: str | None,
+    timeout: float = 6,
+    adcode_path: str | None = None,
+) -> str:
+    """获取真实天气：优先使用高德 Web 服务天气接口。"""
+
+    if not api_key:
+        return f"高德天气未配置 key，改用本地天气预估。{get_weather(city)}"
+
+    adcode = _resolve_amap_adcode(city, adcode_path)
+    if not adcode:
+        return f"{city}未匹配到 AMap 城市编码，当前未能获取具体天气。"
+
+    try:
+        query = urlencode(
+            {
+                "city": adcode,
+                "key": api_key,
+                "extensions": "base",
+                "output": "JSON",
+            },
+            quote_via=quote,
+        )
+        response = _http_get_json(
+            f"https://restapi.amap.com/v3/weather/weatherInfo?{query}",
+            timeout=timeout,
+        )
+    except Exception:
+        return f"高德天气服务异常，当前未能获取具体天气。"
+
+    if (
+        response.get("status") != "1"
+        or response.get("infocode") != "10000"
+        or not response.get("lives")
+    ):
+        return (
+            f"高德天气返回异常（{response.get('info', '未知错误')}）"
+            f"（code={response.get('infocode', 'unknown')}），当前未能获取具体天气。"
+        )
+
+    live = response["lives"][0]
+    weather = live.get("weather", "阴")
+    temperature = live.get("temperature", "")
+    location = live.get("city", city)
+    if not temperature:
+        return f"{location}实时天气返回异常，当前未能获取具体温度。"
+
+    return f"{location}当前天气:{weather}，气温{temperature}摄氏度（实时）"
 
 
 def get_attraction(city: str, weather: str) -> str:
@@ -517,6 +587,95 @@ def _http_get_json(url: str, timeout: float = 6) -> Dict[str, Any]:
     with urlopen(url, timeout=timeout) as response:
         text = response.read().decode("utf-8")
     return json.loads(text)
+
+
+def _normalize_city(city: str) -> str:
+    normalized = re.sub(r"\s+", "", city)
+    if not normalized:
+        return normalized
+    if normalized.endswith("市"):
+        return normalized[:-1]
+    return normalized
+
+
+_AMAP_ADCODE_CACHE: Dict[str, str] = {}
+_AMAP_ADCODE_CACHE_PATH: str | None = None
+
+
+def _resolve_amap_adcode(city: str, adcode_path: str | None = None) -> str:
+    mapping = _load_amap_adcode_map(adcode_path)
+    normalized_city = _normalize_city(city)
+
+    if normalized_city in mapping:
+        return mapping[normalized_city]
+    if f"{normalized_city}市" in mapping:
+        return mapping[f"{normalized_city}市"]
+    return ""
+
+
+def _load_amap_adcode_map(adcode_path: str | None = None) -> Dict[str, str]:
+    """Load AMap city name -> adcode map from local xlsx."""
+
+    global _AMAP_ADCODE_CACHE_PATH
+    default_path = Path(__file__).resolve().parents[1] / "assert" / "AMap_adcode_citycode.xlsx"
+    if adcode_path:
+        candidate = Path(adcode_path)
+        if not candidate.is_absolute():
+            candidate = default_path.parent.parent / candidate
+        path = candidate
+    else:
+        path = default_path
+    path = path.resolve()
+
+    cache_key = f"map:{path}"
+    if _AMAP_ADCODE_CACHE_PATH == cache_key and _AMAP_ADCODE_CACHE:
+        return dict(_AMAP_ADCODE_CACHE)
+
+    if not path.exists():
+        raise RuntimeError(f"未找到城市编码文件: {path}")
+
+    try:
+        import xml.etree.ElementTree as ET
+        import zipfile
+    except Exception as exc:  # pragma: no cover
+        raise RuntimeError("解析城市编码文件失败，请检查本地依赖和文件完整性。") from exc
+
+    with zipfile.ZipFile(path) as zf:
+        shared_strings_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+        sheet_root = ET.fromstring(zf.read("xl/worksheets/sheet1.xml"))
+
+    shared_ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    shared_list = [node.text or "" for node in shared_strings_root.findall(f"{shared_ns}si/{shared_ns}t")]
+    sheet_ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+
+    rows = sheet_root.findall(f".//{sheet_ns}row")
+    city_map: Dict[str, str] = {}
+    for row in rows:
+        values: List[str] = []
+        for cell in row.findall(f"{sheet_ns}c"):
+            value_node = cell.find(f"{sheet_ns}v")
+            if value_node is None:
+                continue
+            value = value_node.text or ""
+            if cell.attrib.get("t") == "s":
+                value = shared_list[int(value)]
+            values.append(value)
+        if len(values) < 2:
+            continue
+        if values[0] == "中文名":
+            continue
+        city_name = _normalize_city(values[0])
+        adcode = re.sub(r"[^0-9]", "", values[1]) if len(values) > 1 else ""
+        if city_name and adcode:
+            city_map[city_name] = adcode
+
+    if not city_map:
+        raise RuntimeError(f"城市编码文件解析为空：{path}")
+
+    _AMAP_ADCODE_CACHE.clear()
+    _AMAP_ADCODE_CACHE.update(city_map)
+    _AMAP_ADCODE_CACHE_PATH = cache_key
+    return dict(city_map)
 
 
 def _describe_weather_code(code: int) -> str:

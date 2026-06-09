@@ -12,7 +12,9 @@
     "use_tavily": true
   },
   "weather": {
-    "provider": "open-meteo",
-    "timeout": 6
+    "provider": "amap",
+    "timeout": 6,
+    "amap_api_key": "替换为你的高德 Web 服务 API Key",
+    "amap_adcode_path": "assert/AMap_adcode_citycode.xlsx"
   }
 }

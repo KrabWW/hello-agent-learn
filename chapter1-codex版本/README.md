@@ -58,16 +58,31 @@ uv pip install -r .\chapter1-codex版本\requirements.txt
     "use_tavily": true
   },
   "weather": {
-    "provider": "open-meteo",
-    "timeout": 6
+    "provider": "amap",
+    "timeout": 6,
+    "amap_api_key": "替换为你的高德 Web 服务 API Key",
+    "amap_adcode_path": "assert/AMap_adcode_citycode.xlsx"
   }
 }
 ```
 
 ## 天气源（可选）
 
-`--real` 下，`get_weather` 默认使用本地演示数据。  
-若要接真实天气，请在 `config.local.json` 增加：
+`--real` 下，`get_weather` 按 `weather.provider` 选择数据源。
+默认可配 `amap`（你已经有的高德接口），也可切回 `open-meteo` 或 `offline`。
+
+高德配置示例：
+
+```json
+"weather": {
+  "provider": "amap",
+  "timeout": 6,
+  "amap_api_key": "你的高德 Key",
+  "amap_adcode_path": "assert/AMap_adcode_citycode.xlsx"
+}
+```
+
+也可继续用 **Open-Meteo**（免 Key）：
 
 ```json
 "weather": {
@@ -75,8 +90,6 @@ uv pip install -r .\chapter1-codex版本\requirements.txt
   "timeout": 6
 }
 ```
-
-推荐先用 **Open-Meteo**：免费、无需 API Key，并且有地理与天气查询接口，适合教学和快速联调。
 
 ## 接入真实接口
 

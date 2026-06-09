@@ -14,6 +14,7 @@ from travel_assistant import (
     get_attraction,
     get_weather_with_open_meteo,
     get_weather,
+    get_weather_with_amap,
     load_weather_settings,
     load_llm_settings,
     load_tool_settings,
@@ -168,6 +169,16 @@ class ConfigTest(unittest.TestCase):
 
         self.assertNotEqual(tools["get_weather"], get_weather)
 
+    def test_build_weather_tool_can_enable_amap_without_path_error(self):
+        config_path = write_test_config(
+            "weather-amap-config.local.json",
+            {"weather": {"provider": "amap", "timeout": 8}},
+        )
+
+        weather_tool = build_weather_tool(config_path)
+
+        self.assertIn("高德天气未配置 key", weather_tool("杭州"))
+
     def test_load_weather_settings_defaults_to_offline(self):
         config_path = write_test_config("weather-offline-config.local.json", {})
 
@@ -188,6 +199,24 @@ class ConfigTest(unittest.TestCase):
         self.assertIn("泉州当前天气", weather)
         self.assertIn("晴", weather)
         self.assertIn("24", weather)
+
+    def test_get_weather_with_amap_falls_back_without_key(self):
+        weather = get_weather_with_amap("杭州", api_key=None)
+
+        self.assertIn("杭州当前天气", weather)
+
+    @patch("travel_assistant._http_get_json")
+    def test_get_weather_with_amap_uses_local_adcode_file(self, mock_http):
+        mock_http.return_value = {
+            "status": "1",
+            "infocode": "10000",
+            "lives": [{"city": "杭州市", "weather": "晴", "temperature": "26"}],
+        }
+
+        weather = get_weather_with_amap("杭州", api_key="test-key", timeout=1)
+
+        self.assertIn("杭州市当前天气:晴", weather)
+        self.assertIn("26", weather)
 
 
 if __name__ == "__main__":
